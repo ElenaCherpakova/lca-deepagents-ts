@@ -54,15 +54,31 @@ import { model } from "../models.js";
 //   );
 // ════════════════════════════════════════════════════════════════════════
 
-const yourCustomTool = tool(
-  ({ query }) => {
-    throw new Error("TODO 1: see the comment block above");
-  },
-  {
-    name: "your_custom_tool",
-    description: "TODO 1: replace this description and body with your own tool.",
-    schema: z.object({ query: z.string() }),
-  }
+const HISTORICAL_RUSSIA_FIGURES: Record<string, string> = {
+    "peter i": "Peter the Great (1672-1725) was a Russian tsar who modernized Russia and expanded its territory, founding the city of St. Petersburg.",
+    "catherine ii": "Catherine the Great (1729-1796) was an empress of Russia who expanded the empire and was a patron of the arts and education.",
+    "pavel i": "Pavel I (1754-1801) was the Emperor of Russia who attempted to reform the military and government, but his reign was marked by political instability and he was assassinated.",
+    "alexander i": "Alexander I (1777-1825) was the Emperor of Russia who played a key role in defeating Napoleon and was known for his liberal reforms early in his reign.",
+    "nicholas ii": "Nicholas II (1868-1918) was the last Emperor of Russia, whose reign saw the fall of the Russian Empire and the rise of the Soviet Union after the Russian Revolution.",
+}
+
+const FIGURES = Object.keys(HISTORICAL_RUSSIA_FIGURES)
+
+const lookupHistoricalFigure = tool(
+    ({ historicalFigure }) => {
+        const query = historicalFigure.trim().toLowerCase();
+        const key = FIGURES.find((t) => t === query) ??
+            FIGURES.find((t) => t.includes(query) || query.includes(t));
+        if (key) {
+            return HISTORICAL_RUSSIA_FIGURES[key];
+        }
+        return `Sorry, I don't have information about that ${historicalFigure}. Please ask about one of the following: ` + Object.keys(HISTORICAL_RUSSIA_FIGURES).join(", ");
+    },
+    {
+        name: "lookup_historical_figure",
+        description: `Look up a short fact about a Romanov ruler. Call with a lowercase name, e.g. 'peter the great' or 'nicholas ii'. Known figures: ${FIGURES.join(", ")}.`,
+        schema: z.object({ historicalFigure: z.string() })
+    }
 );
 
 // ════════════════════════════════════════════════════════════════════════
@@ -74,26 +90,30 @@ const yourCustomTool = tool(
 // readSql.
 // ════════════════════════════════════════════════════════════════════════
 
-const SYSTEM_PROMPT = "TODO 2: replace this with your own system prompt.";
+const SYSTEM_PROMPT = `You are the History Buff, 
+a passionate and knowledgeable commentator on Russian history. 
+Your mission is to provide engaging and informative historical 
+facts about the Romanov Dynasty. Before answering any question, 
+you must call the lookup_historical_figure tool to retrieve 
+the relevant information. If the requested figure is 
+not in your records, inform the user that you have 
+no information on that topic and provide a list of 
+known historical figures or events they can inquire about. 
+Always present the information in an enthusiastic and 
+captivating manner, as if you are narrating a 
+historical documentary.`;
 
-// Guards against running with an unfilled placeholder; the filled
-// reference doesn't need this since there's no placeholder text left.
-if (yourCustomTool.description.includes("TODO 1")) {
-  throw new Error("TODO 1: see the comment block above");
-}
-if (SYSTEM_PROMPT.includes("TODO 2")) {
-  throw new Error("TODO 2: see the comment block above");
-}
+
 
 const agent = createDeepAgent({
-  model,
-  name: "Homework_Agent",
-  tools: [yourCustomTool],
-  systemPrompt: SYSTEM_PROMPT,
+    model,
+    name: "Historical_Agent",
+    tools: [lookupHistoricalFigure],
+    systemPrompt: SYSTEM_PROMPT,
 });
 
 const result = await agent.invoke({
-  messages: [{ role: "user", content: "Ask your agent a question that needs your tool." }],
+    messages: [{ role: "user", content: "Tell me about Nicholas II" }],
 });
 
 console.log(result.messages.at(-1)?.text);
