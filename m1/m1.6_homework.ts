@@ -57,14 +57,33 @@ import { model } from "../models.js";
 // ════════════════════════════════════════════════════════════════════════
 
 type BuiltTools = {
-  client: MultiServerMCPClient;
-  tools: Awaited<ReturnType<MultiServerMCPClient["getTools"]>>;
+    client: MultiServerMCPClient;
+    tools: Awaited<ReturnType<MultiServerMCPClient["getTools"]>>;
 };
 
+const ALLOWED = new Set(["ask_wiki_question"]);
+
 async function buildTools(): Promise<BuiltTools> {
-  // TODO 1: build a MultiServerMCPClient, fetch its tools, filter them,
-  // and return { client, tools }.
-  throw new Error("TODO 1: see the comment block above");
+    // TODO 1: build a MultiServerMCPClient, fetch its tools, filter them,
+    // and return { client, tools }.
+    const client = new MultiServerMCPClient({
+        "deepwiki": {
+            transport: "http",
+            url: "https://mcp.deepwiki.com/mcp",
+        }
+    })
+    try {
+        let tools = await client.getTools();
+        console.log(`\nDeepWiki Docs: ${tools.length} tool(s)`);
+        for (const t of tools) {
+            console.log(`  ${t.name}`);
+            console.log(`  ${t.description?.slice(0, 90)}`);
+        }
+        tools = tools.filter((t) => ALLOWED.has(t.name));
+        return { client, tools };
+    } catch (error) {
+        throw new Error(`Failed to fetch tools: ${error}`);
+    }
 }
 
 // ════════════════════════════════════════════════════════════════════════
@@ -72,18 +91,20 @@ async function buildTools(): Promise<BuiltTools> {
 // not Lab 1's "what is MCP..." question.
 // ════════════════════════════════════════════════════════════════════════
 
-const QUESTION = "TODO 2: replace with a question that puts your chosen tool(s) to work.";
+const QUESTION =
+    "Summarize the content of the public GitHub repository and what it covers:" +
+    "https://github.com/ElenaCherpakova/python200-homework";
 
 const { client, tools } = await buildTools();
 
 try {
-  const agent = createDeepAgent({ model, tools });
+    const agent = createDeepAgent({ model, tools });
 
-  const result = await agent.invoke({
-    messages: [{ role: "user", content: QUESTION }],
-  });
+    const result = await agent.invoke({
+        messages: [{ role: "user", content: QUESTION }],
+    });
 
-  console.log(result.messages.at(-1)?.text);
+    console.log(result.messages.at(-1)?.text);
 } finally {
-  await client.close();
+    await client.close();
 }

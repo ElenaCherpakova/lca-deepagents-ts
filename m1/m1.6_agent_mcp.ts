@@ -4,7 +4,7 @@ import { createDeepAgent } from "deepagents";
 import { model } from "../models.js";
 
 const ALLOWED = new Set(["search_docs_by_lang_chain"]);
-
+// const BLOCKED = new Set(["submit_feedback"]);
 const client = new MultiServerMCPClient({
   "docs-langchain": {
     transport: "http",
@@ -22,6 +22,8 @@ try {
   }
 
   tools = tools.filter((t) => ALLOWED.has(t.name));
+// tools = tools.filter((t) => !BLOCKED.has(t.name));
+// console.log(tools.length, "tool(s) after filtering blocked tools");
 
   const agent = createDeepAgent({ model, tools });
 
