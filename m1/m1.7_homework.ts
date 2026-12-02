@@ -30,8 +30,8 @@ import { createDeepAgent } from "deepagents";
 import { model } from "../models.js";
 
 const agent = createDeepAgent({
-  model,
-  checkpointer: new MemorySaver(),
+    model,
+    checkpointer: new MemorySaver(),
 });
 
 // ════════════════════════════════════════════════════════════════════════
@@ -44,8 +44,8 @@ const agent = createDeepAgent({
 //     const threadA = { configurable: { thread_id: "my-thread-a" } };
 // ════════════════════════════════════════════════════════════════════════
 
-const threadA = null; // TODO 1: replace with your own thread config
-const threadB = null; // TODO 1: replace with your own thread config
+const threadA = { configurable: { thread_id: 'my-thread-a' } };
+const threadB = { configurable: { thread_id: 'my-thread-b' } };
 
 // ════════════════════════════════════════════════════════════════════════
 // TODO 2: Run the turns that demonstrate persistence, isolation, and
@@ -72,8 +72,54 @@ const threadB = null; // TODO 1: replace with your own thread config
 // ════════════════════════════════════════════════════════════════════════
 
 async function runScenario() {
-  // TODO 2: run the multi-turn, multi-thread scenario described above.
-  throw new Error("TODO 2: see the comment block above");
+    // TODO 2: run the multi-turn, multi-thread scenario described above.
+    let result = await agent.invoke(
+        { messages: [{ role: "user", content: "Remember that I was born in Siberia." }] },
+        threadA
+    );
+
+    console.log("\n++++++++++++Thread A++++++++++++++\n");
+    console.log("threadA, turn 1:");
+    console.log(result.messages.at(-1)?.text);
+
+    result = await agent.invoke({
+        messages: [{ role: "user", content: "Remember that I am from Russia" }],
+    }, threadA);
+
+    console.log("threadA, turn 2:");
+    console.log(result.messages.at(-1)?.text);
+
+
+    result = await agent.invoke(
+        { messages: [{ role: "user", content: "Where I was born and where am I from?" }] },
+        threadA
+    );
+    console.log("threadA, turn 3:");
+    console.log(result.messages.at(-1)?.text);
+
+    console.log("\n++++++++++++Thread B++++++++++++++\n");
+
+    result = await agent.invoke(
+        { messages: [{ role: "user", content: "Where was I born and where am I from?" }] },
+        threadB
+    );
+    console.log("threadB, turn 1:");
+    console.log(result.messages.at(-1)?.text);
+
+
+    console.log("\n+++++++++ Fresh Agent +++++++++\n");
+    const freshAgent = createDeepAgent({ model, checkpointer: new MemorySaver() });
+    result = await freshAgent.invoke(
+        {
+            messages: [{ role: "user", content: "Where was I born and where am I from?" }]
+        },
+        threadA
+    )
+    console.log("freshAgent, turn 1:");
+    console.log(result.messages.at(-1)?.text);
+
+    console.log("\n+++++++++ Explanation +++++++++\n");
+    console.log("The fresh agent doesn't know the fact even though the thread_id matches because memory lives in the MemorySaver instance, not in the thread_id string alone.");
 }
 
 await runScenario();
