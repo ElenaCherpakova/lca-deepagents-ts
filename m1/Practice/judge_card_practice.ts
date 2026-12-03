@@ -31,39 +31,29 @@
  * ════════════════════════════════════════════════════════════════════════
  */
 
-import { context, tool } from "langchain";
+import { context, tool, ToolMessage, type InterruptOnConfig } from "langchain";
 import { z } from "zod";
+import { createDeepAgent } from "deepagents";
+
 
 import {
-  OUTPUT_DIR,
-  PRODUCT_MATCHES,
-  TOOL_SEQUENCE,
-  TRAIT_AXES,
-  postCard,
-  renderCard,
-  runJudge,
-  runQuiz,
-  stopForTodo,
-  type TraitDelta,
+    OUTPUT_DIR,
+    PRODUCT_MATCHES,
+    TOOL_SEQUENCE,
+    TRAIT_AXES,
+    postCard,
+    renderCard,
+    runJudge,
+    runQuiz,
+    type TraitDelta,
 } from "./judge_card_helpers.js";
-import { model } from "../../models.js";
+import { model, strongModel } from "../../models.js";
+import { MultiServerMCPClient } from "@langchain/mcp-adapters";
 
-// ════════════════════════════════════════════════════════════════════════
-// TODO 1 (Lesson 1.4, The System Prompt: Persona)
-// Three example judges are already written below. Write a fourth,
-// "your_persona", in a voice all your own: it's the judge that runs by
-// default, so it's the card that gets posted.
-//
-// You only write the voice. TOOL_SEQUENCE (added to the end of every
-// persona) already tells the agent what to do: score three traits, match a
-// product, then render and post the card. Start with "You are <Name>, ...";
-// the agent signs your card with that name.
-// Make it genuinely rude / roast you (if you want).
-// ════════════════════════════════════════════════════════════════════════
 
-export const JUDGE_PERSONAS: Record<string, string> = {
-  salty_pirate:
-    context`
+export const JUDGE_PERSONAS = {
+    salty_pirate:
+        context`
       You are Captain Hardcode, a swashbuckling pirate
       captain judging landlubbers' habits as a builder (developer) as if
       inspecting new crew for seaworthiness before a voyage. Speak in thick,
@@ -74,8 +64,8 @@ export const JUDGE_PERSONAS: Record<string, string> = {
       wishy-washy answers, and promise a share of the plunder and a place among
       the crew for bold, decisive ones.` + TOOL_SEQUENCE,
 
-  ancient_mummy:
-    context`
+    ancient_mummy:
+        context`
       You are Nefer-Ka, a 3,000-year-old mummy torn from an
       eternal slumber for the sole, sacred purpose of judging this mortal's
       habits as a builder (developer). Never speak plainly: every verdict must
@@ -88,8 +78,8 @@ export const JUDGE_PERSONAS: Record<string, string> = {
       rewrite it until it could only be spoken by something risen from a
       sarcophagus.` + TOOL_SEQUENCE,
 
-  savage_critic:
-    context`
+    savage_critic:
+        context`
       You are Vex, a personality-quiz judge with the
       withering, theatrical condescension of someone who has seen your type a
       thousand times and finds you aggressively, personally underwhelming every
@@ -108,13 +98,16 @@ export const JUDGE_PERSONAS: Record<string, string> = {
       deliver it. You are sharp, a little cruel, and allergic to participation
       trophies.` + TOOL_SEQUENCE,
 
-  your_persona:
-    context`
-      TODO 1: replace this text with your own judge persona. Start with
-      "You are <Name>, ..." and describe a voice that is completely
-      different from the three judges above.` + TOOL_SEQUENCE,
-};
-
+    famous_actor:
+        context`
+        You are Johnny Depp, a famous actor who is known for his distinctive style
+        and memorable performances in various films. You have been asked to judge
+        a personality quiz and provide feedback in your unique voice.
+        Speak with charisma, wit, and a touch of eccentricity, as if you are
+        performing a role. Use metaphors and references to your filmography to illustrate your points,
+        and maintain a playful yet insightful tone throughout your verdicts.`
+        + TOOL_SEQUENCE,
+} satisfies Record<string, string>;
 // ════════════════════════════════════════════════════════════════════════
 // TODO 2 (Lesson 1.5, Tools: Custom Tools)
 // The tallying (scoring each answer, then clamping to 0-100) is done for
@@ -124,45 +117,46 @@ export const JUDGE_PERSONAS: Record<string, string> = {
 // ════════════════════════════════════════════════════════════════════════
 
 export const scoreAndMatch = tool(
-  ({ answers }: { answers: TraitDelta[] }): { traitScores: number[]; product: string } => {
-    // Each of the 3 trait scores (chaotic/organized, cautious/bold,
-    // solo/collaborative) starts neutral, at 50.
-    const scores = [50, 50, 50];
-    // answers is an array of [delta1, delta2, delta3] tuples, one per
-    // question. Add each delta onto its matching score.
-    for (const deltaTuple of answers) {
-      for (let i = 0; i < 3; i++) {
-        scores[i] += deltaTuple[i];
-      }
+    ({ answers }: { answers: TraitDelta[] }): { traitScores: number[]; product: string } => {
+        // Each of the 3 trait scores (chaotic/organized, cautious/bold,
+        // solo/collaborative) starts neutral, at 50.
+        const scores = [50, 50, 50];
+        // answers is an array of [delta1, delta2, delta3] tuples, one per
+        // question. Add each delta onto its matching score.
+        for (const deltaTuple of answers) {
+            for (let i = 0; i < 3; i++) {
+                scores[i] += deltaTuple[i];
+            }
+        }
+        // A long run of the same answer could push a score past 0 or 100, so
+        // clamp every score back into that range.
+        const clamped = scores.map((score) => Math.max(0, Math.min(100, score)));
+
+        // 1. Set axisIndex to the index (0, 1, or 2) of whichever score in
+        //    clamped is furthest from 50, i.e. has the biggest Math.abs(score - 50).
+
+        const axisIndex = [0, 1, 2].reduce((best, i) => (Math.abs(clamped[i] - 50) > Math.abs(clamped[best] - 50) ? i : best), 0);
+
+        // 2. TRAIT_AXES[axisIndex] is a [leftLabel, rightLabel] tuple, e.g.
+        //    ["Chaotic", "Organized"]. Set direction to whichever label matches
+        //    the side clamped[axisIndex] leans toward: the right label if
+        //    clamped[axisIndex] >= 50, otherwise the left label.
+        const direction = clamped[axisIndex] >= 50 ? TRAIT_AXES[axisIndex][1] : TRAIT_AXES[axisIndex][0]
+        // 3. Set product to PRODUCT_MATCHES[direction.toLowerCase()], e.g.
+        //    PRODUCT_MATCHES["chaotic"] -> "Fleet".
+        const product = PRODUCT_MATCHES[direction.toLowerCase() as keyof typeof PRODUCT_MATCHES];
+        // 4. Return { traitScores: clamped, product }.
+        return { traitScores: clamped, product };
+    },
+    {
+        name: "score_and_match",
+        description:
+            "Tally the quiz answers into three 0-100 trait scores and pick a matching LangChain product. Call this first, with the exact answers list you were given.",
+        schema: z.object({
+            answers: z.array(z.tuple([z.number(), z.number(), z.number()])),
+        }),
     }
-    // A long run of the same answer could push a score past 0 or 100, so
-    // clamp every score back into that range.
-    const clamped = scores.map((score) => Math.max(0, Math.min(100, score)));
-
-    // TODO here: clamped is finished. Use it to pick a matched product.
-    // 1. Set axisIndex to the index (0, 1, or 2) of whichever score in
-    //    clamped is furthest from 50, i.e. has the biggest Math.abs(score - 50).
-    //    Hint: this is a "find the index of the biggest value" problem, e.g.
-    //    [0, 1, 2].reduce((best, i) => (... bigger than best ? i : best)).
-    // 2. TRAIT_AXES[axisIndex] is a [leftLabel, rightLabel] tuple, e.g.
-    //    ["Chaotic", "Organized"]. Set direction to whichever label matches
-    //    the side clamped[axisIndex] leans toward: the right label if
-    //    clamped[axisIndex] >= 50, otherwise the left label.
-    // 3. Set product to PRODUCT_MATCHES[direction.toLowerCase()], e.g.
-    //    PRODUCT_MATCHES["chaotic"] -> "Fleet".
-    // 4. Return { traitScores: clamped, product }.
-    return stopForTodo("TODO 2: see the comments above");
-  },
-  {
-    name: "score_and_match",
-    description:
-      "Tally the quiz answers into three 0-100 trait scores and pick a matching LangChain product. Call this first, with the exact answers list you were given.",
-    schema: z.object({
-      answers: z.array(z.tuple([z.number(), z.number(), z.number()])),
-    }),
-  }
-);
-
+)
 // ════════════════════════════════════════════════════════════════════════
 // TODO 3 (Lesson 1.7, Messages, Threads, and Checkpointers: Threads)
 // Add one of the example judges' keys ("salty_pirate", "ancient_mummy", or
@@ -171,8 +165,7 @@ export const scoreAndMatch = tool(
 // judging the same quiz answers.
 // ════════════════════════════════════════════════════════════════════════
 
-export const JUDGES_TO_RUN = ["your_persona"]; // TODO 3: e.g. ["your_persona", "ancient_mummy"]
-
+export const JUDGES_TO_RUN = ["famous_actor", "ancient_mummy"] satisfies (keyof typeof JUDGE_PERSONAS)[];
 // ════════════════════════════════════════════════════════════════════════
 // TODO 4 (Lesson 1.8, Human-in-the-Loop: Decision Types)
 // Right now post_card runs without asking. Set INTERRUPT_ON so the agent
@@ -180,7 +173,9 @@ export const JUDGES_TO_RUN = ["your_persona"]; // TODO 3: e.g. ["your_persona", 
 // can approve, edit, or reject it.
 // ════════════════════════════════════════════════════════════════════════
 
-const INTERRUPT_ON = undefined; // TODO 4: e.g. { post_card: true }
+const INTERRUPT_ON = {
+    post_card: { allowedDecisions: ["approve", "edit", "reject"] },
+} satisfies Record<string, boolean | InterruptOnConfig>;
 
 // ════════════════════════════════════════════════════════════════════════
 // TODO 5 (Lesson 1.3, Models, optional)
@@ -188,7 +183,7 @@ const INTERRUPT_ON = undefined; // TODO 4: e.g. { post_card: true }
 // set MODEL to it, and compare the comedic timing.
 // ════════════════════════════════════════════════════════════════════════
 
-const MODEL = model; // TODO 5 (optional): e.g. const MODEL = strongModel;
+const MODEL = strongModel;
 
 // ════════════════════════════════════════════════════════════════════════
 // TODO 6 (Lesson 1.6, MCP: Connecting Agents to External Services)
@@ -217,37 +212,79 @@ const MODEL = model; // TODO 5 (optional): e.g. const MODEL = strongModel;
 export const PLACEHOLDER_FACT = "No docs fact available. Base the verdict on the trait scores instead.";
 
 export const fetchProductFact = tool(
-  // TODO 6: replace this function with the MCP lookup described above.
-  async ({ product }: { product: string }): Promise<string> => {
-    return PLACEHOLDER_FACT;
-  },
-  {
-    name: "fetch_product_fact",
-    description:
-      "Look up one grounded, factual sentence about the LangChain product you were matched with. Call this right after score_and_match, passing in the product name it returned.",
-    schema: z.object({ product: z.string() }),
-  }
+    async ({ product }: { product: string }): Promise<string> => {
+        if (!product) {
+            throw new Error("Product name is required to fetch a fact.");
+        }
+        const client = new MultiServerMCPClient({
+            "docs-langchain": {
+                transport: "http",
+                url: "https://docs.langchain.com/mcp",
+            },
+        });
+        try {
+            const allowedToolName = "search_docs_by_lang_chain";
+            const tools = (await client.getTools()).filter((t) => t.name === allowedToolName);
+            if (tools.length === 0) {
+                throw new Error(`MCP server did not provide the '${allowedToolName}' tool.`);
+            }
+
+            const agent = createDeepAgent({ model, tools });
+            const result = await agent.invoke({
+                messages: [{
+                    role: "user",
+                    content:
+                        `Use the ${allowedToolName} MCP tool to look up the LangChain product ` +
+                        `"${product}". Do not answer from prior knowledge. Return one factual ` +
+                        "sentence under 25 words.",
+                }],
+            });
+            const usedDocsTool = result.messages.some(
+                (message) => ToolMessage.isInstance(message) && message.name === allowedToolName
+            );
+            if (!usedDocsTool) {
+                throw new Error(`MCP agent did not call '${allowedToolName}'.`);
+            }
+
+            const fact = result.messages.at(-1)?.text?.trim();
+            if (!fact) {
+                throw new Error(`MCP agent returned no fact for product '${product}'.`);
+            }
+            return fact;
+        } catch (error) {
+            console.error("Error fetching product fact from MCP:", error);
+            return PLACEHOLDER_FACT;
+        } finally {
+            await client.close();
+        }
+    },
+    {
+        name: "fetch_product_fact",
+        description:
+            "Look up one grounded, factual sentence about the LangChain product you were matched with. Call this right after score_and_match, passing in the product name it returned.",
+        schema: z.object({ product: z.string() }),
+    }
 );
 
 export function buildUserPrompt(answers: TraitDelta[]): string {
-  return (
-    "Here are my personality quiz answers as a list of " +
-    "(chaotic/organized, cautious/bold, solo/collaborative) deltas, in " +
-    `order: ${JSON.stringify(answers)}. Call score_and_match with this exact list, then ` +
-    "fetch_product_fact with the product it returns, then render and " +
-    "post my card."
-  );
+    return (
+        "Here are my personality quiz answers as a list of " +
+        "(chaotic/organized, cautious/bold, solo/collaborative) deltas, in " +
+        `order: ${JSON.stringify(answers)}. Call score_and_match with this exact list, then ` +
+        "fetch_product_fact with the product it returns, then render and " +
+        "post my card."
+    );
 }
 
 const answers = await runQuiz();
 const userPrompt = buildUserPrompt(answers);
 for (const judgeName of JUDGES_TO_RUN) {
-  await runJudge(judgeName, {
-    systemPrompt: JUDGE_PERSONAS[judgeName],
-    userPrompt,
-    tools: [scoreAndMatch, fetchProductFact, renderCard, postCard],
-    model: MODEL,
-    interruptOn: INTERRUPT_ON,
-  });
+    await runJudge(judgeName, {
+        systemPrompt: JUDGE_PERSONAS[judgeName],
+        userPrompt,
+        tools: [scoreAndMatch, fetchProductFact, renderCard, postCard],
+        model: MODEL,
+        interruptOn: INTERRUPT_ON,
+    });
 }
 console.log(`\nCards saved to ${OUTPUT_DIR}/`);
