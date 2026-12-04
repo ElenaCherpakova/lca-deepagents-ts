@@ -42,7 +42,9 @@ Rules:
 - Do not claim a room was booked until the tool result confirms it.`;
 const INITIAL_REQUEST = "Book Conference Room A for the team meeting on December 7, 2026 at 9 AM.";
 const INTERRUPT_ON = { book_room: { allowedDecisions: ["approve", "edit", "reject"] } } satisfies Record<string, boolean | InterruptOnConfig>;
-
+const APPROVED = ["approve", "yes", "y"];
+const EDIT = ["edit", "e"];
+const REJECT = ["reject", "no", "n"];
 
 const agent = createDeepAgent({
     model,
@@ -61,56 +63,63 @@ let result = await agent.invoke(
 
 const rl = createInterface({ input: process.stdin, output: process.stdout });
 
-while (isInterrupted<ApprovalRequest>(result) && result[INTERRUPT].length) {
-    const pending = result[INTERRUPT][0].value!;
-    const decisions: Decision[] = [];
+try {
+    while (isInterrupted<ApprovalRequest>(result) && result[INTERRUPT].length) {
+        const pending = result[INTERRUPT][0].value!;
+        const decisions: Decision[] = [];
 
-    for (const req of pending.actionRequests) {
-        console.log(`\nApproval required for ${req.name}:`);
-        console.log(req.args);
+        for (const req of pending.actionRequests) {
+            console.log(`\nApproval required for ${req.name}:`);
+            console.log(req.args);
 
-        const choice = (
-            await rl.question("\nApprove, edit, or reject? (approve/edit/reject): ")
-        )
-            .trim()
-            .toLowerCase();
+            let choice = "";
 
-        if (["approve", "yes", "y"].includes(choice)) {
-            decisions.push({ type: "approve" });
-        } else if (["edit", "e"].includes(choice)) {
-            const editedArgs = { ...req.args };
-            const keys = Object.keys(editedArgs);
-            console.log(`Available fields to edit: ${keys.join(", ")}`);
+            while (![...APPROVED, ...EDIT, ...REJECT].includes(choice)) {
+                if (choice) console.log(`Unknown option '${choice}'. Please try again.`);
+                choice = (
+                    await rl.question("\nApprove, edit, or reject? (approve/edit/reject): ")
+                )
+                    .trim()
+                    .toLowerCase();
 
-            const key = (
-                await rl.question(`What do you want to edit? (Enter the field name): `)
-            ).trim();
-
-            if (!keys.includes(key)) {
-                decisions.push({
-                    type: "reject",
-                    message: `User entered unknown field '${key}'.`,
-                });
-                continue;
             }
+            if (APPROVED.includes(choice)) {
+                decisions.push({ type: "approve" });
+            } else if (EDIT.includes(choice)) {
+                const editedArgs = { ...req.args };
+                const keys = Object.keys(editedArgs);
+                console.log(`Available fields to edit: ${keys.join(", ")}`);
 
-            editedArgs[key] = await rl.question(`New value for '${key}': `);
-            decisions.push({
-                type: "edit",
-                editedAction: { name: req.name, args: editedArgs },
-            });
-        } else {
-            decisions.push({ type: "reject", message: "User rejected this action." });
+                let key = "";
+                while (!keys.includes(key)) {
+                    if (key) console.log(`Unknown field '${key}'. Options: ${keys.join(", ")}`);
+                    key = (
+                        await rl.question(`What do you want to edit? (Enter the field name): `)
+                    ).trim();
+                }
+
+                editedArgs[key] = await rl.question(`New value for '${key}': `);
+                decisions.push({
+                    type: "edit",
+                    editedAction: { name: req.name, args: editedArgs },
+                });
+            } else {
+                decisions.push({ type: "reject", message: "User rejected this action." });
+            }
+        }
+
+        result = await agent.invoke(new Command({ resume: { decisions } }), config);
+    }
+
+    for (const msg of result.messages) {
+        if (ToolMessage.isInstance(msg) && msg.name === "book_room") {
+            console.log(msg.text);
+            break;
         }
     }
-
-    result = await agent.invoke(new Command({ resume: { decisions } }), config);
-}
-
-rl.close();
-for (const msg of result.messages) {
-    if (ToolMessage.isInstance(msg) && msg.name === "book_room") {
-        console.log(msg.text);
-        break;
-    }
+} catch (error) {
+    console.error("Booking flow failed:", error);
+    process.exitCode = 1;
+} finally {
+    rl.close();
 }
